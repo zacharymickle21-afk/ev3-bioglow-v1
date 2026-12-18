@@ -552,6 +552,79 @@ with open('/dev/ttyGS0', 'r+', buffering=1) as port:
     renderBlocks();
     updateScore();
     drawBoard();
+  // --- EASY STOCK EV3 USB CONNECTOR (NO SD CARD NEEDED) ---
+let ev3Device = null;
+
+async function connectStockEV3() {
+  try {
+    // 1. Ask Chrome to find your normal LEGO EV3 (Vendor ID 0x0694)
+    const devices = await navigator.hid.requestDevice({
+      filters: [{ vendorId: 0x0694 }]
+    });
+    if (!devices.length) return;
+    ev3Device = devices[0];
+    await ev3Device.open();
+    alert("Connected to normal EV3!");
+  } catch (err) {
+    alert("Could not connect: " + err.message);
+  }
+}
+
+// Helper to send a raw LEGO motor/sound command over USB
+async function sendEV3Bytes(bytes) {
+  if (!ev3Device || !ev3Device.opened) return;
+  const packet = new Uint8Array(64); // EV3 USB packets are always 64 bytes
+  const len = bytes.length + 2;
+  packet[0] = len & 0xff;
+  packet[1] = (len >> 8) & 0xff;
+  packet[2] = 0x00; // Message counter
+  packet[3] = 0x00;
+  packet[4] = 0x80; // Direct command (no reply)
+  packet[5] = 0x00;
+  packet[6] = 0x00;
+  packet.set(bytes, 7);
+  await ev3Device.sendReport(0x00, packet);
+}
+
+// Translates your studio commands into LEGO EV3 commands!
+async function sendCommandToNormalEV3(cmd) {
+  if (cmd === "###STOP###") {
+    // opOutput_Stop (0xA3), Layer 0, Ports A+B+C+D (0x0F), Brake (1)
+    await sendEV3Bytes([0xA3, 0x00, 0x0F, 0x01]);
+  } else if (cmd.startsWith("DRIVE:")) {
+    const mm = parseFloat(cmd.split(":")[1]);
+    const deg = Math.round((mm / 176.0) * 360);
+    // Drive Ports B+C (0x06) at speed 35 for 'deg' degrees
+    await runMotorDegrees(0x06, 35, deg);
+  } else if (cmd.startsWith("TURN:")) {
+    const deg = Math.round(parseFloat(cmd.split(":")[1]) * 2.1);
+    // Spin Port B forward (25) and Port C backward (-25)
+    await runMotorDegrees(0x02, 25, deg);
+    await runMotorDegrees(0x04, -25, deg);
+  } else if (cmd.startsWith("ARM:")) {
+    const deg = Math.round(parseFloat(cmd.split(":")[1]));
+    // Move Arm on Port A (0x01) at speed 40
+    await runMotorDegrees(0x01, 40, deg);
+  } else if (cmd === "BEEP") {
+    // opSound (0x94), Tone (0x01), Volume 50, 1000Hz, 200ms
+    await sendEV3Bytes([0x94, 0x01, 0x81, 50, 0x82, 0xE8, 0x03, 0x82, 0xC8, 0x00]);
+  }
+}
+
+// Helper to move LEGO motors by degrees
+async function runMotorDegrees(portMask, speed, degrees) {
+  const absDeg = Math.abs(degrees);
+  const dirSpeed = degrees < 0 ? -speed : speed;
+  await sendEV3Bytes([
+    0xAE, 0x00, portMask,       // opOutput_Step_Speed, Layer 0, Ports
+    0x81, dirSpeed & 0xFF,      // Speed (-100 to 100)
+    0x82, 0x00, 0x00,           // Ramp up: 0
+    0x83, absDeg & 0xFF, (absDeg >> 8) & 0xFF, (absDeg >> 16) & 0xFF, (absDeg >> 24) & 0xFF,
+    0x82, 0x00, 0x00,           // Ramp down: 0
+    0x01                        // Brake at end
+  ]);
+  await sendEV3Bytes([0xA6, 0x00, portMask]); // opOutput_Start
+}
   </script>
 </body>
 </html>
